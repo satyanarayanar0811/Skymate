@@ -1,6 +1,6 @@
 # Python AI agent architecture
 
-The browser sends chat messages to Express. Express proxies `/api/chat` to the Python FastAPI service. LangGraph runs:
+The browser sends chat messages to the Python FastAPI backend at `/api/chat`. The backend forwards chat to the separate Python AI service. LangGraph runs:
 1. intent recognition and entity extraction,
 2. stateful workflow routing,
 3. tool calls to the backend for flight search, flight status and support,

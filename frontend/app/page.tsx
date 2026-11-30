@@ -15,10 +15,58 @@ type Message = {
   text: string;
 
   flights?: Flight[];
+  seatOptions?: string[];
+  seatCount?: number;
+  passengerCount?: number;
 
 };
 
-async function api(path:string,options?:RequestInit){const r=await fetch(`${API}${path}`,{...options,headers:{'Content-Type':'application/json',...(options?.headers||{})}});const data=await r.json();if(!r.ok)throw new Error(data.error||data.detail||'Request failed');return data;}
+function PassengerDetailsForm({ count, onSubmit }: { count: number; onSubmit: (message: string) => void }) {
+  const [travellers, setTravellers] = useState(() => Array.from({ length: count }, () => ({ name: '', age: '', gender: '', email: '', phone: '' })));
+  const [error, setError] = useState('');
+  function update(index: number, field: string, value: string) {
+    setTravellers(current => current.map((traveller, i) => i === index ? { ...traveller, [field]: value } : traveller));
+  }
+  function submit(event: React.FormEvent) {
+    event.preventDefault(); setError('');
+    const missing = travellers.findIndex(p => !p.name.trim() || !p.age || !p.email.trim() || !/^\+\d[\d\s().-]{7,20}$/.test(p.phone.trim()));
+    if (missing >= 0) { setError(`Complete the name, age, booking email and phone with country code for Passenger ${missing + 1}.`); return; }
+    const text = travellers.map((p, i) => [
+      `Passenger ${i + 1}:`, `Full name: ${p.name.trim()}`, `Age: ${p.age}`,
+      `Gender: ${p.gender || 'Not provided'}`, `Email address: ${p.email.trim()}`,
+      `Mobile / WhatsApp number: ${p.phone.trim()}`
+    ].join('\n')).join('\n\n');
+    onSubmit(text);
+  }
+  return <form className="passenger-form-card" onSubmit={submit}>
+    <div className="passenger-form-heading"><span className="form-step">PASSENGER DETAILS</span><strong>{count} traveller{count === 1 ? '' : 's'}</strong></div>
+    <p className="passenger-form-help">Enter each traveller’s full name as shown on their travel ID. Age is requested instead of date of birth. Do not enter passport or ID numbers unless the airline specifically asks for them.</p>
+    {travellers.map((person, index) => <fieldset className="passenger-fields" key={index}>
+      <legend>Passenger {index + 1}</legend>
+      <label>Full legal name<input required autoComplete="name" value={person.name} onChange={e => update(index, 'name', e.target.value)} placeholder="Name as on travel ID" /></label>
+      <div className="passenger-row"><label>Age<input required type="number" min="0" max="120" value={person.age} onChange={e => update(index, 'age', e.target.value)} placeholder="Age in years" /></label>
+      <label>Gender <span>(optional)</span><select value={person.gender} onChange={e => update(index, 'gender', e.target.value)}><option value="">Prefer not to say</option><option>Female</option><option>Male</option><option>Other</option></select></label></div>
+      <label>Booking contact email<input required type="email" autoComplete="email" value={person.email} onChange={e => update(index, 'email', e.target.value)} placeholder="you@example.com" /></label>
+      <label>Mobile / WhatsApp number<input required type="tel" autoComplete="tel" value={person.phone} onChange={e => update(index, 'phone', e.target.value)} placeholder="+91 9876543210" /></label>
+    </fieldset>)}
+    {error && <p className="passenger-form-error" role="alert">{error}</p>}
+    <button className="primary" type="submit">Review passenger details</button>
+  </form>;
+}
+
+function SeatPicker({ options, count, onConfirm }: { options: string[]; count: number; onConfirm: (seats: string[]) => void }) {
+  const [selected, setSelected] = useState<string[]>([]);
+  return <div className="conversation-seat-picker">
+    <div className="seat-map-label"><span>DEMO SEAT MAP</span><span>{selected.length} / {count} selected</span></div>
+    <div className="seat-map-grid" role="group" aria-label="Choose seats">
+      {options.map(seat => <button type="button" key={seat} aria-pressed={selected.includes(seat)} className={selected.includes(seat) ? 'seat-option chosen' : 'seat-option'} onClick={() => setSelected(current => current.includes(seat) ? current.filter(item => item !== seat) : current.length < count ? [...current, seat] : current)}>{seat}</button>)}
+    </div>
+    <p className="seat-map-note">Demo seat choices are saved on this booking; airline availability is not checked.</p>
+    <button type="button" className="primary seat-confirm" disabled={selected.length !== count} onClick={() => onConfirm(selected)}>Confirm seats</button>
+  </div>;
+}
+
+async function api(path:string,options?:RequestInit){let token='';try{token=JSON.parse(localStorage.getItem('skymate-auth')||'{}').token||'';}catch{}const r=await fetch(`${API}${path}`,{...options,headers:{'Content-Type':'application/json',...(token&&!path.startsWith('/auth/')?{Authorization:`Bearer ${token}`}:{ }),...(options?.headers||{})}});const data=await r.json();if(!r.ok)throw new Error(data.error||data.detail||'Request failed');return data;}
 
 export default function Home(){
 
@@ -176,7 +224,16 @@ export default function Home(){
           : data.reply || `I found ${mappedFlights.length} flight options. Choose a flight to review its details.`;
         setMessages(current => [...current, { role: 'bot', text: flightReply, flights: mappedFlights }]);
       } else {
-        setMessages(current => [...current, { role: 'bot', text: data.reply || 'I could not find a response.' }]);
+        const seatSelection = action === 'booking_seat_selection';
+        const passengerForm = action === 'booking_passenger_details';
+        setMessages(current => [...current, {
+          role: 'bot', text: data.reply || 'I could not find a response.',
+          ...(passengerForm ? { passengerCount: Number(data.entities?.bookingFlow?.passengers || passengers) } : {}),
+          ...(seatSelection ? {
+            seatOptions: data.toolResult?.seat_options || Array.from({ length: 48 }, (_, index) => `${Math.floor(index / 6) + 1}${String.fromCharCode(65 + (index % 6))}`),
+            seatCount: Number(data.toolResult?.seat_count || passengers)
+          } : {})
+        }]);
       }
     } catch (error) {
       setMessages(current => [...current, {
@@ -270,7 +327,7 @@ async function search(){
 
  return <main className="shell">
 
-  <header className="top"><div className="brand"><div className="logo">S</div><div><h1>SkyMate</h1><p>AI-powered airline reservation assistant</p></div></div><nav className="top-links" aria-label="Account actions"><button className="secondary" onClick={signOut}>Sign out</button></nav><span className="pill">Airline reservations</span></header>
+  <header className="top"><div className="brand"><div className="logo">S</div><div><h1>SkyMate</h1><p>AI-powered airline reservation assistant</p></div></div><nav className="top-links" aria-label="Account actions"><a className="secondary profile-link" href="/profile">My booking history</a><button className="secondary" onClick={signOut}>Sign out</button></nav><span className="pill">Airline reservations</span></header>
 
   <div className="layout"><section className="panel"><div className="panelhead"><h2>Your travel assistant</h2><p>Natural-language chat with intent recognition and guided actions</p></div>
 
@@ -305,6 +362,8 @@ async function search(){
               ))}
             </div>
           )}
+          {m.seatOptions && m.seatCount && <SeatPicker options={m.seatOptions} count={m.seatCount} onConfirm={chosen => void send(`Seats: ${chosen.join(', ')}`)} />}
+          {m.passengerCount && <PassengerDetailsForm count={m.passengerCount} onSubmit={details => void send(details)} />}
         </div>
       ))}
       <div ref={chatEnd} />

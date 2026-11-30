@@ -14,13 +14,14 @@
 ## Validation performed
 
 - AI-service unit tests: `python -m pytest ai-service/tests -q` — **74 passed**.
-- A full backend TypeScript build and frontend production build could not be completed in this environment because JavaScript dependencies were not installed; dependency installation timed out. Run the commands below locally after installing dependencies.
+- The reservation API backend has been migrated from Express/TypeScript to FastAPI/Python. Its Python module compiles and the Docker Compose configuration validates. A container image build and live startup could not be completed here because Docker Desktop's Linux engine is unavailable.
 
 ```powershell
 cd backend
-npm install
-npm run build
-npm test
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 4000
 
 cd ..\frontend
 npm install

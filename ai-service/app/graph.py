@@ -15,6 +15,7 @@ from .tools import (
     cancel_booking as cancel_reservation,
 )
 from .intent_engine import detect_intent, extract_entities, normalize_message
+from .semantic_nlu import analyze_message
 
 
 GBP_TO_INR_RATE = float(os.getenv("GBP_TO_INR_RATE", "115"))
@@ -296,12 +297,62 @@ def _parse_passenger_details(text: str, expected_count: int) -> tuple[list[dict[
     return passengers, missing
 
 
+def _booking_review_reply(booking: dict[str, Any], offer: dict[str, Any]) -> str:
+    passengers = booking.get("passengers_data", [])
+    passenger_summary = "\n".join(
+        line
+        for index, passenger in enumerate(passengers, start=1)
+        for line in (
+            f"Passenger {index}:",
+            f"  Full name: {passenger['name']}",
+            f"  Age: {passenger['birth']}",
+            *([f"  Gender: {passenger['gender']}"] if passenger.get("gender") else []),
+            f"  Email: {passenger['email']}",
+            f"  Mobile: {passenger['phone']}",
+        )
+    )
+    fare_display, _ = format_display_fare(offer)
+    seats = ", ".join(booking.get("seats", [])) or "Not selected"
+    return (
+        "Please review your booking draft:\n"
+        f"Flight: {offer.get('airline', 'Airline')} {offer.get('flightNumber', offer.get('flightNo', ''))}\n"
+        f"Route: {offer.get('departureAirport', offer.get('origin', ''))} to {offer.get('arrivalAirport', offer.get('destination', ''))}\n"
+        f"Trip: {booking.get('trip_type', 'not specified').replace('_', ' ').title()}\n"
+        f"Return date: {booking.get('return_date', 'Not applicable')}\n"
+        f"Cabin: {booking.get('cabin_class', '').replace('_', ' ').title()}\n"
+        f"Passengers: {booking.get('passengers', 1)}\nPassenger details:\n{passenger_summary}\n"
+        f"Seats: {seats}\nEstimated fare: {fare_display} (must be revalidated)\n\n"
+        "If everything is correct, type Proceed. To change something, tell me what to update. "
+        "No booking or payment has been made yet."
+    )
+
+
 async def understand(state: AgentState) -> AgentState:
     message = state.get("message", "")
 
     prior_context = state.get("context", {}) or {}
     extracted = extract_entities(message)
     intent = detect_intent(message)
+
+    # Use the configured language model as a structured interpreter when the
+    # deterministic parser cannot confidently classify a turn. Rules and tools
+    # remain authoritative for explicit actions and all booking facts.
+    has_personal_data = bool(re.search(
+        r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\bSKY-[A-F0-9]{6}\b|"
+        r"(?:passenger|full\s+name|email|mobile|phone|whatsapp|age)\s*:",
+        message,
+        re.IGNORECASE,
+    ))
+    if intent in {"faq", "out_of_scope"} and not prior_context.get("booking_flow") and not has_personal_data:
+        semantic = await analyze_message(message, prior_context)
+        if semantic:
+            semantic_intent = semantic.get("intent")
+            if semantic_intent and intent in {"faq", "out_of_scope"}:
+                intent = semantic_intent
+            slots = semantic.get("slots") or {}
+            for key, value in slots.items():
+                if value is not None and not extracted.get(key):
+                    extracted[key] = value
 
     # Recover the active route from the conversation if transient context was
     # lost between the assistant asking for a date and the user's reply.
@@ -422,6 +473,8 @@ async def route(state: AgentState) -> AgentState:
             booking["passengers"] = count
             # Discard old details so entries for removed passengers aren't retained.
             booking.pop("passenger_details_text", None)
+            booking.pop("passengers_data", None)
+            booking.pop("seats", None)
             booking["stage"] = "passenger_details"
             entities["booking_flow"] = booking
             state["entities"] = entities
@@ -511,29 +564,31 @@ async def route(state: AgentState) -> AgentState:
                 return state
             booking["passengers_data"] = passengers
             booking["passenger_details_text"] = message
-            booking["stage"] = "review"
-            fare_display, _ = format_display_fare(offer)
-            passenger_summary = "\n".join(
-                line
-                for index, passenger in enumerate(passengers, start=1)
-                for line in (
-                    f"Passenger {index}:",
-                    f"  Full name: {passenger['name']}",
-                    f"  Age: {passenger['birth']}",
-                    *([f"  Gender: {passenger['gender']}"] if passenger.get("gender") else []),
-                    f"  Email: {passenger['email']}",
-                    f"  Mobile: {passenger['phone']}",
-                )
+            booking["stage"] = "seat_selection"
+            state["reply"] = (
+                f"Passenger details are captured. Now choose {booking.get('passengers', 1)} seat(s) in the demo seat map below. "
+                "These are demo seat choices and are not verified against an airline's live inventory."
             )
-            state["reply"] = ("Please review your booking draft:\n"
-                f"Flight: {offer.get('airline', 'Airline')} {offer.get('flightNumber', offer.get('flightNo', ''))}\n"
-                f"Route: {offer.get('departureAirport', offer.get('origin', ''))} to {offer.get('arrivalAirport', offer.get('destination', ''))}\n"
-                f"Trip: {booking.get('trip_type', 'not specified').replace('_', ' ').title()}\n"
-                f"Return date: {booking.get('return_date', 'Not applicable')}\n"
-                f"Cabin: {booking.get('cabin_class', '').replace('_', ' ').title()}\n"
-                f"Passengers: {booking.get('passengers', 1)}\nPassenger details:\n{passenger_summary}\n"
-                f"Estimated fare: {fare_display} (must be revalidated)\n\n"
-                "If everything is correct, type Proceed. To change something, tell me what to update. No booking or payment has been made yet.")
+            state["tool_result"] = {
+                "seat_options": [f"{row}{letter}" for row in range(1, 9) for letter in "ABCDEF"],
+                "seat_count": int(booking.get("passengers", 1)),
+            }
+            state["next_action"] = "booking_seat_selection"
+        elif stage == "seat_selection":
+            selected_seats = [seat.upper() for seat in re.findall(r"\b([1-8][A-F])\b", message, re.I)]
+            expected_count = int(booking.get("passengers", 1))
+            allowed = {f"{row}{letter}" for row in range(1, 9) for letter in "ABCDEF"}
+            if len(selected_seats) != expected_count or len(set(selected_seats)) != expected_count or any(seat not in allowed for seat in selected_seats):
+                state["reply"] = f"Please select exactly {expected_count} different seats from the seat map. You can choose them on screen or type them, for example 2A, 2B."
+                state["tool_result"] = {
+                    "seat_options": [f"{row}{letter}" for row in range(1, 9) for letter in "ABCDEF"],
+                    "seat_count": expected_count,
+                }
+                state["next_action"] = "booking_seat_selection"
+                return state
+            booking["seats"] = selected_seats
+            booking["stage"] = "review"
+            state["reply"] = _booking_review_reply(booking, offer)
         elif stage == "review":
             if lower in proceed_words or re.search(
                 r"\b(?:proceed|pay|payment|confirm|confirmed|okay|ok|sure|go ahead|go with it|looks good|all good|do it|book it|yes|yeah|yep)\b",
@@ -557,6 +612,11 @@ async def route(state: AgentState) -> AgentState:
             "If they are not visible, please repeat the route and travel date."
         )
         state["next_action"] = "show_flights"
+        return state
+
+    if intent == "booking_history":
+        state["reply"] = "You can review your past and current reservations in My booking history at the top of the SkyMate page. Sign in to see account bookings, or continue with the same guest session used to make the booking."
+        state["next_action"] = "booking_history"
         return state
 
     if intent == "continue_booking":
@@ -863,8 +923,29 @@ async def route(state: AgentState) -> AgentState:
 
 
 async def grounded_response(state: AgentState) -> AgentState:
-    # The graph's replies are already grounded in parsed state and tool results.
-    # Rewriting them with an LLM can invent booking steps or passenger validation errors.
+    # Let the configured model make retrieved policy answers easier to read.
+    # Only run it when the answer is grounded in documents returned by the
+    # backend policy search; bookings, fares, dates, and payment remain rule/tool driven.
+    result = state.get("tool_result") or {}
+    documents = result.get("policy_documents") if isinstance(result, dict) else None
+    if documents and os.getenv("LLM_PROVIDER", "mock").strip().lower() == "openai":
+        try:
+            from .adapters.llm import create_llm_provider
+
+            user_message = re.sub(
+                r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\bSKY-[A-F0-9]{6}\b|"
+                r"(?<!\w)\+?\d[\d\s().-]{7,}\d(?!\w)",
+                "[redacted]",
+                state.get("message", ""),
+                flags=re.IGNORECASE,
+            )
+            rewritten = await create_llm_provider().rewrite_grounded_reply(
+                user_message, state.get("reply", "")
+            )
+            if rewritten and rewritten.strip():
+                state["reply"] = rewritten.strip()
+        except Exception as exc:
+            logger.info("grounded_response_fallback error=%s", type(exc).__name__)
     return state
 
 

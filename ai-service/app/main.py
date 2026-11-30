@@ -185,8 +185,12 @@ async def chat(request: ChatRequest):
         # If the user asks for the previous flight list, reuse the
         # structured offers from this conversation instead of searching again.
         cached = await redis_client.get(f"flight_search:{cid}")
-        if asks_for_previous_flight_list(message) and cached:
+        selection_verb = re.search(r"\b(?:go|proceed|book|select|choose|pick|take)\b", message, re.I)
+        if asks_for_previous_flight_list(message) and cached and not (
+            selection_verb and re.search(r"\b(?:cheapest|lowest|least expensive)\b", message, re.I)
+        ):
             previous_result = json.loads(cached)
+            all_offers = previous_result.get("all_offers") or previous_result.get("offers", [])
             offers = previous_result.get("offers", [])
             if offers:
                 lower = message.lower()
@@ -200,8 +204,8 @@ async def chat(request: ChatRequest):
                             break
 
                 if requested_count is not None and re.search(r"cheapest|lowest|top", lower):
-                    offers = sorted(offers, key=_offer_price)[:max(1, min(10, requested_count))]
-                    previous_result = {**previous_result, "offers": offers}
+                    offers = sorted(all_offers, key=_offer_price)[:max(1, min(10, requested_count))]
+                    previous_result = {**previous_result, "all_offers": all_offers, "offers": offers}
                     reply = f"Here are the {len(offers)} lowest-priced options from your previous search."
                     action = "show_flights"
                 elif re.search(r"\b(select|choose|what about)\b", lower):
@@ -228,9 +232,16 @@ async def chat(request: ChatRequest):
                         reply = f"Here are {len(offers)} flight options from your previous search."
                         action = "show_flights"
                 else:
-                    previous_result = {**previous_result, "offers": offers}
+                    offers = all_offers
+                    previous_result = {**previous_result, "all_offers": all_offers, "offers": offers}
                     reply = f"Here are {len(offers)} flight options from your previous search."
                     action = "show_flights"
+
+                # Persist the visible offer set so pronouns like “that one”
+                # resolve against the cards the user just saw.
+                await redis_client.set(
+                    f"flight_search:{cid}", json.dumps(previous_result), ex=60 * 60 * 24
+                )
 
                 return {
                     "conversation_id": cid,
@@ -290,6 +301,13 @@ async def chat(request: ChatRequest):
         )) or bool(
             re.search(r"\b(?:okay|ok|fine|good|works for me|sounds good)\b", lower_message)
             and re.search(r"\b\d{2,4}\b", lower_message)
+        ) or bool(
+            re.search(
+                r"\b(?:okay|ok|fine)\s+with\s+(?:that|it|this)\b|"
+                r"\b(?:that|this)\s+one\s+(?:please|works|is fine)\b|"
+                r"\b(?:i(?:'|’)?ll\s+take\s+(?:it|that)|the\s+cheapest\s+one)\b",
+                lower_message,
+            )
         )
         if booking_intent and not context.get("booking_flow"):
             cached_for_booking = await redis_client.get(f"flight_search:{cid}")
@@ -321,6 +339,8 @@ async def chat(request: ChatRequest):
                         chosen_offer = referenced_airline_offers[0]
                     if chosen_offer is None and referenced_number is None and not referenced_airline_offers and len(offers_for_booking) == 1:
                         chosen_offer = offers_for_booking[0]
+                    if chosen_offer is None and referenced_number is None and re.search(r"\b(?:cheapest|lowest|least expensive)\b", lower_message) and offers_for_booking:
+                        chosen_offer = min(offers_for_booking, key=_offer_price)
                     # Support ordinal choices such as "go with the second flight".
                     ordinal = _ordinal_index(lower_message)
                     if chosen_offer is None and ordinal is not None and re.search(r"\b(first|second|third|fourth|fifth|last|flight|option)\b", lower_message):

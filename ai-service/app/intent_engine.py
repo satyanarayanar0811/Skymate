@@ -113,6 +113,9 @@ def detect_intent(message: str) -> str:
     if re.search(r"\b(?:booking|reservation)\s+status\b|\bstatus\s+of\s+(?:my\s+)?(?:booking|reservation)\b", text):
         return "booking_status"
 
+    if re.search(r"\b(?:booking|reservation)\s+history\b|\b(?:my\s+)?past bookings\b|\bbookings?\s+(?:i\s+)?(?:made|booked)\b", text):
+        return "booking_history"
+
     if re.search(r"\b(cancel|cancellation)\b", text) and (
         re.search(r"\bSKY-[A-F0-9]{6}\b", text, re.IGNORECASE)
         or re.search(r"\b(ticket|booking|reservation)\b", text)
@@ -137,6 +140,7 @@ def detect_intent(message: str) -> str:
 
     patterns = [
         ("out_of_scope", r"\b(joke|poem|recipe|write code|stock recommendation|medical diagnosis|diagnose my illness)\b"),
+        ("booking_history", r"\b(?:show|view|see|check|list)\b.*\b(?:booking|reservation)\s+history\b|\bbooking history\b|\bprevious bookings\b|\bmy bookings\b"),
         ("flight_status", r"\b(flight status|check(?:\s+\w+){0,2}\s+status|status of (?:flight|[a-z]{1,3}\s?\d{2,4})|delayed|on time|departure status|arrival status)\b"),
         ("refund", r"\b(refund|money back)\b"),
         ("cancel_booking", r"\b(cancel|cancellation)\b(?!\s+policy)"),

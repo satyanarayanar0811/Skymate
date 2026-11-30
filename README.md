@@ -1,6 +1,6 @@
 # SkyMate — Airline Ticket Reservation Chatbot
 
-SkyMate is a locally runnable airline-booking demonstration built with Next.js 15 / React 19, Express / TypeScript, Python 3.11 / FastAPI / LangGraph, MySQL 8.4, Redis 7, Docker Compose, and GitHub Actions. It uses sample inventory and mock adapters by default. It is **not connected to a real airline/GDS and does not issue valid travel documents**.
+SkyMate is a locally runnable airline-booking demonstration built with Next.js 15 / React 19, Python 3.11 / FastAPI (API backend and AI service), LangGraph, MySQL 8.4, Redis 7, Docker Compose, and GitHub Actions. It uses sample inventory and mock adapters by default. It is **not connected to a real airline/GDS and does not issue valid travel documents**.
 
 ## Windows quick start
 
@@ -73,20 +73,20 @@ All API endpoints are under `http://localhost:4000/api` unless shown otherwise.
 - **Flights:** `/flights`, `/search`, `/airports`, `/fares/:flightId`, `/flights/:id/seats`, `/seats/hold`, `/status/:flightNo`, `/baggage`, `/coupons/validate`.
 - **Bookings:** `/bookings`, `/bookings/:ref`, `/bookings/:ref/cancel`, `/bookings/:ref/checkin`, `/bookings/:ref/boarding-pass.pdf`. Flight changes are not implemented as a self-service API yet.
 - **Payments/refunds:** `/payments/order`, `/bookings/:ref/refund`, `/refunds/:ref`. The mock provider does not charge money; the generated PDF is explicitly a demo boarding pass.
-- **Notifications:** `/notifications/test` is queued in BullMQ/Redis and every attempt is written to notification log tables. SMTP email can use MailHog; SMS/WhatsApp remain mock adapters.
+- **Notifications:** `/notifications/test` is queued in Redis and notification attempts are logged. SMTP email can use MailHog; SMS/WhatsApp use mock adapters unless configured with Twilio.
 - **AI/policy:** `/chat`, `/policy/search`, `/weather`, `/currency`, `/conversations/:sessionId/messages`. AI short-term state is stored in Redis; backend transcript messages are persisted in MySQL.
 - **Admin/support:** `/admin/summary`; list/create/update endpoints for flights and airports; booking/refund views; user role/block controls; coupon/promotion controls; conversation history; versioned prompts; FAQ/AI answer editing; support-ticket workflow; revenue, route and cancellation reports; CSV and audit history. The `/admin` portal uses authenticated JSON editors. Admin resource endpoints require an admin JWT; the summary also allows support-role access.
 
 ## Database and demo inventory
 
-`database/schema.sql` creates relational tables for roles/users/OTP, airports/routes, flights/dated flight instances/seats, bookings/passengers/seat assignments, transactions/refunds, coupons/promotions, conversations/messages, intents/entities/prompts/FAQ documents, notification logs, support tickets, audit logs, analytics events, and daily revenue. `database/migrations/` contains numbered SQL files. On a new Docker volume, MySQL applies root-level SQL initialization scripts; the backend seed service fills demo inventory and creates the demo admin account. Seed inventory contains 44 airports, 15 routes, 60 days of sample flights across three demo carriers, three cabin fare tiers and seat maps.
+`database/schema.sql` creates relational tables for roles/users/OTP, airports/routes, flights/dated flight instances/seats, bookings/passengers/seat assignments, transactions/refunds, coupons/promotions, conversations/messages, intents/entities/prompts/FAQ documents, notification logs, support tickets, audit logs, analytics events, and daily revenue. `database/migrations/` contains numbered SQL files. On a new Docker volume, MySQL applies root-level SQL initialization scripts; the Python backend seeds demo inventory and creates the demo admin account. Seed inventory contains 44 airports, 15 routes, 60 days of sample flights across three demo carriers, three cabin fare tiers and seat maps.
 
 ## Tests and CI
 
-- Backend: `cd backend; npm install; npm test; npm run build`
+- Backend API: `cd backend; python -m venv .venv; .venv\\Scripts\\Activate.ps1; pip install -r requirements.txt; uvicorn app.main:app --reload --port 4000`
 - AI: `cd ai-service; pip install -r requirements.txt pytest; pytest`
 - Frontend: `cd frontend; npm install; npm run build`
-- CI workflow includes backend/frontend builds, Python tests, dependency audits, and Docker image builds.
+- CI workflow includes Python backend syntax/dependency checks, frontend build, AI service checks, dependency audits, and Docker image builds.
 
 ## Deployment and operations
 
